@@ -5,20 +5,10 @@ import { ChatMessage } from "@/app/_components/ChatMessage";
 import { useChat } from "@/app/_hooks/use-chat";
 
 export default function Home() {
-  const {
-    messages,
-    draft,
-    setDraft,
-    isPending,
-    isDeciding,
-    error,
-    sendMessage,
-    decideApproval,
-    retryApprovalReply,
-  } = useChat();
+  const { messages, draft, setDraft, isPending, error, sendMessage } =
+    useChat();
   const transcriptClass = `transcript ${messages.length ? "has-messages" : ""}`;
   const isEmpty = messages.length === 0;
-  const isBusy = isDeciding || isPending;
 
   return (
     <main className="chat-shell">
@@ -46,13 +36,7 @@ export default function Home() {
         {!isEmpty && (
           <div className="message-list">
             {messages.map((message) => (
-              <ChatMessage
-                key={message.id}
-                message={message}
-                isBusy={isBusy}
-                onApprovalDecision={decideApproval}
-                onRetryApprovalReply={retryApprovalReply}
-              />
+              <ChatMessage key={message.id} message={message} />
             ))}
           </div>
         )}
@@ -61,7 +45,6 @@ export default function Home() {
       <ChatComposer
         draft={draft}
         isPending={isPending}
-        isDeciding={isDeciding}
         error={error}
         onDraftChange={setDraft}
         onSend={sendMessage}

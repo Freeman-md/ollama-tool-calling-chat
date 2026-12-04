@@ -2,19 +2,14 @@ import type { Message, ToolCall } from "ollama";
 import type { Product } from "@/modules/catalog/types";
 import type {
   ActivityLabel,
-  ApprovalAction,
   ChatSuccessResponse,
   ToolRegistration,
-  ToolResult,
 } from "./types";
 import { ToolDispatchError } from "./errors";
 import * as listProducts from "./tools/list-products";
 import * as searchProducts from "./tools/search-products";
 import * as getProductById from "./tools/get-product-by-id";
 import * as getCart from "./tools/cart/get-cart";
-import * as addToCart from "./tools/cart/add-to-cart";
-import * as setCartQuantity from "./tools/cart/set-cart-quantity";
-import * as prepareCheckout from "./tools/cart/prepare-checkout";
 
 export type ToolRegistry = Readonly<Record<string, ToolRegistration>>;
 
@@ -32,9 +27,6 @@ export function getToolRegistry(guestSessionId?: string): ToolRegistry {
   return {
     ...productTools,
     [getCart.name]: getCart.forGuestSession(guestSessionId),
-    [addToCart.name]: addToCart.forGuestSession(guestSessionId),
-    [setCartQuantity.name]: setCartQuantity.forGuestSession(guestSessionId),
-    [prepareCheckout.name]: prepareCheckout.forGuestSession(guestSessionId),
   };
 }
 
@@ -45,10 +37,6 @@ const activityLabels: Record<string, ActivityLabel> = {
   [getCart.name]: "Checking your basket…",
 };
 
-type PreparedCall = { name: string } & (
-  { execute(): ToolResult } | { review(): ApprovalAction }
-);
-
 export function dispatchToolCalls(
   toolCalls: ToolCall[],
   registry: ToolRegistry = productTools,
@@ -56,49 +44,34 @@ export function dispatchToolCalls(
 ): {
   toolNames: string[];
   toolResults: Message[];
-  approvalActions: ApprovalAction[];
   products?: Product[];
   eligibleProducts?: Product[];
   productView?: ChatSuccessResponse["productView"];
   cart?: ChatSuccessResponse["cart"];
 } {
-  const preparedCalls = toolCalls.map<PreparedCall>((toolCall) => {
-    const { name, arguments: arguments_ } = toolCall.function;
-    if (!Object.hasOwn(registry, name)) {
+  const preparedCalls = toolCalls.map((toolCall) => {
+    const name = toolCall.function.name;
+    const registration = registry[name];
+    if (!registration) {
       throw new ToolDispatchError("Ollama requested an unsupported tool.", 502);
     }
 
-    const registration = registry[name];
-    if (
-      registration.approval === "skip" ||
-      (registration.effect === "read" && registration.approval !== "required")
-    ) {
-      return { name, execute: registration.prepare(arguments_) };
-    }
-    const prepared = registration.prepare(arguments_);
-    return { name, review: () => prepared.review() };
+    return {
+      name,
+      execute: registration.prepare(toolCall.function.arguments),
+    };
   });
 
-  const approvalActions = preparedCalls.flatMap((call) =>
-    "review" in call ? [call.review()] : [],
-  );
   let products: Product[] | undefined;
   let eligibleProducts: Product[] | undefined;
   let productView: ChatSuccessResponse["productView"];
   let cart: ChatSuccessResponse["cart"];
-  const toolNames: string[] = [];
-  const toolResults: Message[] = [];
-  for (const call of preparedCalls) {
-    if (!("execute" in call)) {
-      continue;
-    }
-
-    const { name } = call;
+  const toolResults: Message[] = preparedCalls.map(({ name, execute }) => {
     const label = activityLabels[name];
     if (label) {
       onActivity?.(label);
     }
-    const result = call.execute();
+    const result = execute();
     if (result.products !== undefined) {
       products = result.products;
       productView = result.productView ?? "compact";
@@ -108,18 +81,12 @@ export function dispatchToolCalls(
     if (result.cart !== undefined) {
       cart = result.cart;
     }
-    toolNames.push(name);
-    toolResults.push({
-      role: "tool",
-      tool_name: name,
-      content: result.content,
-    });
-  }
+    return { role: "tool", tool_name: name, content: result.content };
+  });
 
   return {
-    toolNames,
+    toolNames: preparedCalls.map(({ name }) => name),
     toolResults,
-    approvalActions,
     ...(products === undefined ? {} : { products, productView }),
     ...(eligibleProducts === undefined ? {} : { eligibleProducts }),
     ...(cart === undefined ? {} : { cart }),

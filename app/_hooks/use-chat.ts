@@ -1,37 +1,28 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { ApprovalRequest, ChatMessage } from "@/modules/chat/types";
-import {
-  requestApproval,
-  requestApprovalReply,
-  requestChat,
-} from "@/app/_lib/request";
-import {
-  closePendingProposals,
-  completeReply,
-  recordApprovalReceipt,
-  setApprovalReplyState,
-  toChatMessage,
-  type DisplayMessage,
-} from "@/app/_lib/chat-transcript";
+import type {
+  ActivityLabel,
+  ChatMessage,
+  ChatSuccessResponse,
+} from "@/modules/chat/types";
+import { requestChat } from "@/app/_lib/request";
 
-function isNearBottom() {
-  return (
-    document.documentElement.scrollHeight -
-      window.innerHeight -
-      window.scrollY <=
-    120
-  );
-}
+export type DisplayMessage = ChatMessage & {
+  id: number;
+  isPending?: boolean;
+  activity?: ActivityLabel[];
+  products?: ChatSuccessResponse["products"];
+  productView?: ChatSuccessResponse["productView"];
+  recommendedProductIds?: ChatSuccessResponse["recommendedProductIds"];
+  cart?: ChatSuccessResponse["cart"];
+};
 
 export function useChat() {
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [isDeciding, setIsDeciding] = useState(false);
   const nextMessageId = useRef(0);
   const shouldFollow = useRef(false);
-  const requestInFlight = useRef(false);
-  const isPending = messages.some((message) => message.isPending);
+  const isPending = messages.at(-1)?.isPending === true;
 
   useLayoutEffect(() => {
     if (!shouldFollow.current) return;
@@ -48,10 +39,7 @@ export function useChat() {
 
   async function sendMessage() {
     const content = draft.trim();
-    if (!content || requestInFlight.current) {
-      return;
-    }
-    requestInFlight.current = true;
+    if (!content || isPending) return;
 
     const userMessage: DisplayMessage = {
       id: nextMessageId.current++,
@@ -60,12 +48,15 @@ export function useChat() {
     };
     const replyId = nextMessageId.current++;
     const conversation: ChatMessage[] = [
-      ...messages.filter((message) => !message.replyError).map(toChatMessage),
+      ...messages.map(({ role, content: messageContent }) => ({
+        role,
+        content: messageContent,
+      })),
       { role: userMessage.role, content: userMessage.content },
     ];
     shouldFollow.current = true;
     setMessages((current) => [
-      ...closePendingProposals(current),
+      ...current,
       userMessage,
       { id: replyId, role: "assistant", content: "", isPending: true },
     ]);
@@ -85,8 +76,25 @@ export function useChat() {
         );
       });
 
-      shouldFollow.current = isNearBottom();
-      setMessages((current) => completeReply(current, replyId, result));
+      const distanceFromBottom =
+        document.documentElement.scrollHeight -
+        window.innerHeight -
+        window.scrollY;
+      shouldFollow.current = distanceFromBottom <= 120;
+      setMessages((current) =>
+        current.map((message) => {
+          if (message.id !== replyId) return message;
+          return {
+            ...message,
+            isPending: false,
+            content: result.content,
+            products: result.products,
+            productView: result.productView,
+            recommendedProductIds: result.recommendedProductIds,
+            cart: result.cart,
+          };
+        }),
+      );
     } catch (caught) {
       setMessages((current) => current.filter(({ id }) => id !== replyId));
       setError(
@@ -94,93 +102,8 @@ export function useChat() {
           ? caught.message
           : "Couldn’t get a reply from local Ollama. Check that Ollama is running, then try again.",
       );
-    } finally {
-      requestInFlight.current = false;
     }
   }
 
-  async function decideApproval(messageId: number, approval: ApprovalRequest) {
-    if (requestInFlight.current) {
-      throw new Error("Wait for the current chat request to finish.");
-    }
-    const proposal = messages
-      .find(({ id }) => id === messageId)
-      ?.approvals?.find(({ id }) => id === approval.proposalId);
-    if (!proposal || proposal.closed || proposal.receipt) {
-      return;
-    }
-    requestInFlight.current = true;
-    setIsDeciding(true);
-
-    try {
-      const receipt = await requestApproval(approval);
-      const shopperMessageId = nextMessageId.current++;
-      const replyId = nextMessageId.current++;
-      shouldFollow.current = isNearBottom();
-      setMessages((current) =>
-        recordApprovalReceipt(
-          current,
-          messageId,
-          shopperMessageId,
-          replyId,
-          receipt,
-        ),
-      );
-      await finishApprovalReply(replyId, receipt.proposalId);
-    } finally {
-      requestInFlight.current = false;
-      setIsDeciding(false);
-    }
-  }
-
-  async function finishApprovalReply(replyId: number, proposalId: string) {
-    try {
-      const result = await requestApprovalReply(proposalId);
-      shouldFollow.current = isNearBottom();
-      setMessages((current) => completeReply(current, replyId, result));
-    } catch (caught) {
-      const replyError =
-        caught instanceof Error
-          ? caught.message
-          : "Couldn’t get a reply to this decision.";
-      setMessages((current) =>
-        setApprovalReplyState(current, replyId, {
-          isPending: false,
-          replyError,
-        }),
-      );
-    }
-  }
-
-  async function retryApprovalReply(replyId: number) {
-    const reply = messages.find(({ id }) => id === replyId);
-    if (
-      requestInFlight.current ||
-      !reply?.replyError ||
-      !reply.approvalReplyFor
-    ) {
-      return;
-    }
-    requestInFlight.current = true;
-    setMessages((current) =>
-      setApprovalReplyState(current, replyId, { isPending: true }),
-    );
-    try {
-      await finishApprovalReply(replyId, reply.approvalReplyFor);
-    } finally {
-      requestInFlight.current = false;
-    }
-  }
-
-  return {
-    messages,
-    draft,
-    setDraft,
-    isPending,
-    isDeciding,
-    error,
-    sendMessage,
-    decideApproval,
-    retryApprovalReply,
-  };
+  return { messages, draft, setDraft, isPending, error, sendMessage };
 }
