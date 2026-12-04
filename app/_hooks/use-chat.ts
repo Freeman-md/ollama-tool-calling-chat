@@ -1,28 +1,31 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type {
-  ActivityLabel,
-  ChatMessage,
-  ChatSuccessResponse,
-} from "@/modules/chat/types";
-import { requestChat } from "@/app/_lib/request";
-
-export type DisplayMessage = ChatMessage & {
-  id: number;
-  isPending?: boolean;
-  activity?: ActivityLabel[];
-  products?: ChatSuccessResponse["products"];
-  productView?: ChatSuccessResponse["productView"];
-  recommendedProductIds?: ChatSuccessResponse["recommendedProductIds"];
-  cart?: ChatSuccessResponse["cart"];
-};
+import type { ApprovalDecision } from "@/modules/chat/types";
+import {
+  beginChatTurn,
+  beginDecision,
+  beginReplyRetry,
+  completeChatTurn,
+  completeDecision,
+  completeDecisionReply,
+  failDecision,
+  getChatPause,
+  toChatHistory,
+  type DisplayMessage,
+} from "@/app/_lib/chat-transcript";
+import {
+  requestApprovalDecision,
+  requestApprovalReply,
+  requestChat,
+} from "@/app/_lib/request";
 
 export function useChat() {
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const transcript = useRef(messages);
   const nextMessageId = useRef(0);
   const shouldFollow = useRef(false);
-  const isPending = messages.at(-1)?.isPending === true;
+  const pause = getChatPause(messages);
 
   useLayoutEffect(() => {
     if (!shouldFollow.current) return;
@@ -37,35 +40,47 @@ export function useChat() {
     shouldFollow.current = false;
   }, [messages]);
 
+  function updateMessages(
+    update: (current: DisplayMessage[]) => DisplayMessage[],
+  ) {
+    // Check and update the transcript before React batches consecutive events.
+    const current = transcript.current;
+    const next = update(current);
+    if (next === current) {
+      return false;
+    }
+    transcript.current = next;
+    setMessages(next);
+    return true;
+  }
+
+  function followIfNearBottom() {
+    const distanceFromBottom =
+      document.documentElement.scrollHeight -
+      window.innerHeight -
+      window.scrollY;
+    shouldFollow.current = distanceFromBottom <= 120;
+  }
+
   async function sendMessage() {
     const content = draft.trim();
-    if (!content || isPending) return;
+    if (!content) return;
 
-    const userMessage: DisplayMessage = {
-      id: nextMessageId.current++,
-      role: "user",
-      content,
-    };
+    const shopperId = nextMessageId.current++;
     const replyId = nextMessageId.current++;
-    const conversation: ChatMessage[] = [
-      ...messages.map(({ role, content: messageContent }) => ({
-        role,
-        content: messageContent,
-      })),
-      { role: userMessage.role, content: userMessage.content },
-    ];
+    const started = updateMessages((current) =>
+      beginChatTurn(current, content, shopperId, replyId),
+    );
+    if (!started) return;
+
+    const history = toChatHistory(transcript.current);
     shouldFollow.current = true;
-    setMessages((current) => [
-      ...current,
-      userMessage,
-      { id: replyId, role: "assistant", content: "", isPending: true },
-    ]);
     setDraft("");
     setError(null);
 
     try {
-      const result = await requestChat(conversation, (label) => {
-        setMessages((current) =>
+      const result = await requestChat(history, (label) => {
+        updateMessages((current) =>
           current.map((message) => {
             if (message.id !== replyId) return message;
             return {
@@ -76,27 +91,10 @@ export function useChat() {
         );
       });
 
-      const distanceFromBottom =
-        document.documentElement.scrollHeight -
-        window.innerHeight -
-        window.scrollY;
-      shouldFollow.current = distanceFromBottom <= 120;
-      setMessages((current) =>
-        current.map((message) => {
-          if (message.id !== replyId) return message;
-          return {
-            ...message,
-            isPending: false,
-            content: result.content,
-            products: result.products,
-            productView: result.productView,
-            recommendedProductIds: result.recommendedProductIds,
-            cart: result.cart,
-          };
-        }),
-      );
+      followIfNearBottom();
+      updateMessages((current) => completeChatTurn(current, replyId, result));
     } catch (caught) {
-      setMessages((current) => current.filter(({ id }) => id !== replyId));
+      updateMessages((current) => current.filter(({ id }) => id !== replyId));
       setError(
         caught instanceof Error
           ? caught.message
@@ -105,5 +103,58 @@ export function useChat() {
     }
   }
 
-  return { messages, draft, setDraft, isPending, error, sendMessage };
+  async function loadDecisionReply(proposalId: string) {
+    try {
+      const reply = await requestApprovalReply(proposalId);
+      followIfNearBottom();
+      updateMessages((current) =>
+        completeDecisionReply(current, proposalId, reply),
+      );
+    } catch {
+      updateMessages((current) => completeDecisionReply(current, proposalId));
+    }
+  }
+
+  async function decide(proposalId: string, decision: ApprovalDecision) {
+    const shopperId = nextMessageId.current++;
+    const started = updateMessages((current) =>
+      beginDecision(current, proposalId, decision, shopperId),
+    );
+    if (!started) return;
+
+    shouldFollow.current = true;
+    setError(null);
+    try {
+      const outcome = await requestApprovalDecision({
+        type: "decision",
+        proposalId,
+        decision,
+      });
+      const replyId = nextMessageId.current++;
+      followIfNearBottom();
+      updateMessages((current) => completeDecision(current, outcome, replyId));
+      if (outcome.status !== "closed") {
+        await loadDecisionReply(proposalId);
+      }
+    } catch {
+      updateMessages((current) => failDecision(current, proposalId));
+    }
+  }
+
+  async function retryReply(proposalId: string) {
+    if (updateMessages((current) => beginReplyRetry(current, proposalId))) {
+      await loadDecisionReply(proposalId);
+    }
+  }
+
+  return {
+    messages,
+    draft,
+    setDraft,
+    pause,
+    error,
+    sendMessage,
+    decide,
+    retryReply,
+  };
 }

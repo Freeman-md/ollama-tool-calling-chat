@@ -1,9 +1,9 @@
 import type { Tool } from "ollama";
 import { z } from "zod";
-import { cartService } from "@/modules/cart/service";
 import { PositiveCartQuantitySchema } from "@/modules/cart/types";
 import { ToolDispatchError } from "@/modules/chat/errors";
 import type { ToolRegistration } from "@/modules/chat/types";
+import { reviewCartChange } from "./review-change";
 
 export const name = "add_to_cart";
 const schema = z.strictObject({
@@ -16,16 +16,17 @@ const definition: Tool = {
   function: {
     name,
     description:
-      "Add units of an in-stock product to the current shopper's basket.",
+      "Propose adding units of an in-stock product to the current shopper's basket. The shopper must approve the review before the add runs.",
     parameters: z.toJSONSchema(schema, {
       io: "input",
     }) as Tool["function"]["parameters"],
   },
 };
 
-export function forGuestSession(guestSessionId: string): ToolRegistration {
+export function forGuestSession(guestSessionId: string) {
   return {
     definition,
+    approval: "required",
     prepare(arguments_) {
       const parsed = schema.safeParse(arguments_);
       if (!parsed.success) {
@@ -35,13 +36,12 @@ export function forGuestSession(guestSessionId: string): ToolRegistration {
         );
       }
 
-      return () => {
-        const result = cartService.addToCart(guestSessionId, parsed.data);
-        if ("error" in result) {
-          throw new ToolDispatchError(result.error, 400);
-        }
-        return { content: JSON.stringify(result.cart), cart: result.cart };
-      };
+      return reviewCartChange(
+        guestSessionId,
+        parsed.data,
+        "add",
+        "Add to basket",
+      );
     },
-  };
+  } satisfies ToolRegistration;
 }

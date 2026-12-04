@@ -12,8 +12,7 @@ import type {
 } from "@/modules/chat/types";
 import { ChatAgentError } from "@/modules/chat/errors";
 import { runChat } from "@/modules/chat/agent";
-
-const guestSessionCookie = "guest_session";
+import { guestSessionCookie, isSameOrigin } from "./guest-session";
 
 function errorResponse(message: string, status: number) {
   const body: ChatErrorResponse = ChatErrorResponseSchema.parse({
@@ -23,6 +22,10 @@ function errorResponse(message: string, status: number) {
 }
 
 export async function POST(request: NextRequest) {
+  if (!isSameOrigin(request)) {
+    return errorResponse("Send chat messages from the shop.", 403);
+  }
+
   let body: unknown;
   try {
     body = await request.json();

@@ -1,10 +1,22 @@
 import Markdown from "react-markdown";
-import type { DisplayMessage } from "@/app/_hooks/use-chat";
+import type { ApprovalDecision } from "@/modules/chat/types";
+import type { DisplayMessage } from "@/app/_lib/chat-transcript";
+import { ApprovalCard } from "./ApprovalCard";
 import { AssistantActivity } from "./AssistantActivity";
 import { BasketSummary } from "./BasketSummary";
 import { ProductCard } from "./ProductCard";
 
-export function ChatMessage({ message }: { message: DisplayMessage }) {
+type ChatMessageProps = {
+  message: DisplayMessage;
+  onDecision?: (id: string, decision: ApprovalDecision) => void;
+  onRetryReply?: (id: string) => void;
+};
+
+export function ChatMessage({
+  message,
+  onDecision,
+  onRetryReply,
+}: ChatMessageProps) {
   const products = message.products ?? [];
   const recommendedProductIds = message.recommendedProductIds ?? [];
   const hasProducts = products.length > 0;
@@ -19,6 +31,15 @@ export function ChatMessage({ message }: { message: DisplayMessage }) {
     );
   }
 
+  if (
+    message.approvalReplyFor &&
+    !message.approval &&
+    !message.content &&
+    !isPending
+  ) {
+    return null;
+  }
+
   return (
     <article className={messageClass}>
       <span className="assistant-mark" aria-hidden="true">
@@ -26,7 +47,7 @@ export function ChatMessage({ message }: { message: DisplayMessage }) {
       </span>
       <div className="assistant-body">
         <AssistantActivity isPending={isPending} steps={message.activity} />
-        {!isPending && (
+        {!isPending && message.content && (
           <div className="assistant-reply">
             <div className="assistant-content">
               <Markdown skipHtml>{message.content}</Markdown>
@@ -34,6 +55,13 @@ export function ChatMessage({ message }: { message: DisplayMessage }) {
           </div>
         )}
         {!isPending && message.cart && <BasketSummary cart={message.cart} />}
+        {message.approval && (
+          <ApprovalCard
+            approval={message.approval}
+            onDecision={onDecision}
+            onRetryReply={onRetryReply}
+          />
+        )}
         {hasProducts && (
           <section className="catalog-matches" aria-label="Products">
             <h2>Products</h2>

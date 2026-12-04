@@ -1,10 +1,15 @@
 import {
+  ApprovalOutcomeSchema,
+  ApprovalReplySchema,
+  ApprovalRequestSchema,
   ChatErrorResponseSchema,
   ChatRequestSchema,
   ChatStreamEventSchema,
 } from "@/modules/chat/contract";
 import type {
   ActivityLabel,
+  ApprovalDecisionRequest,
+  ApprovalRequest,
   ChatMessage,
   ChatSuccessResponse,
 } from "@/modules/chat/types";
@@ -78,4 +83,39 @@ export async function requestChat(
   } finally {
     await reader.cancel().catch(() => {});
   }
+}
+
+async function postApproval(command: ApprovalRequest, timeout: number) {
+  const response = await fetch("/api/chat/approval", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(ApprovalRequestSchema.parse(command)),
+    signal: AbortSignal.timeout(timeout),
+  });
+  const body: unknown = await response.json();
+  return { response, body };
+}
+
+export async function requestApprovalDecision(
+  command: ApprovalDecisionRequest,
+) {
+  const { response, body } = await postApproval(command, 10_000);
+  const outcome = ApprovalOutcomeSchema.parse(body);
+  const definitive =
+    outcome.status === "closed" ? response.status === 409 : response.ok;
+  if (!definitive || outcome.proposalId !== command.proposalId) {
+    throw new Error("Unable to confirm your decision.");
+  }
+  return outcome;
+}
+
+export async function requestApprovalReply(proposalId: string) {
+  const { response, body } = await postApproval(
+    { type: "reply", proposalId },
+    90_000,
+  );
+  if (!response.ok) {
+    throw new Error("Unable to get a decision reply.");
+  }
+  return ApprovalReplySchema.parse(body);
 }

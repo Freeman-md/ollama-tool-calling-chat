@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { getProductById } from "@/modules/catalog/service";
+import type { Product } from "@/modules/catalog/types";
 import {
   CartQuantitySchema,
   PositiveCartQuantitySchema,
@@ -8,6 +9,15 @@ import {
 
 type CartItem = { productId: string; quantity: number };
 type CartUpdateResult = { cart: CartSnapshot } | { error: string };
+type CartChangePlan =
+  | {
+      product: Product;
+      cart: CartSnapshot;
+      currentQuantity: number;
+      nextQuantity: number;
+      apply(): CartSnapshot;
+    }
+  | { error: string };
 
 function buildCartSnapshot(cartItems: readonly CartItem[]): CartSnapshot {
   const items: CartSnapshot["items"] = [];
@@ -35,11 +45,11 @@ export function createCartService(
     return cartItems;
   }
 
-  function updateQuantity(
+  function planQuantityChange(
     sessionId: string,
     { productId, quantity }: CartItem,
     operation: "add" | "set",
-  ): CartUpdateResult {
+  ): CartChangePlan {
     const quantitySchema =
       operation === "add" ? PositiveCartQuantitySchema : CartQuantitySchema;
     if (!quantitySchema.safeParse(quantity).success) {
@@ -64,26 +74,45 @@ export function createCartService(
     if (!Number.isSafeInteger(nextQuantity)) {
       return { error: "The resulting basket quantity is too large." };
     }
-    if (nextQuantity === currentQuantity) {
-      return { cart: buildCartSnapshot(cartItems) };
-    }
 
     const updatedItems = [...cartItems];
     const updatedItem = { productId, quantity: nextQuantity };
-    if (itemIndex === -1) {
-      updatedItems.push(updatedItem);
-    } else if (nextQuantity === 0) {
-      updatedItems.splice(itemIndex, 1);
-    } else {
-      updatedItems[itemIndex] = updatedItem;
+    if (nextQuantity !== currentQuantity) {
+      if (itemIndex === -1) {
+        updatedItems.push(updatedItem);
+      } else if (nextQuantity === 0) {
+        updatedItems.splice(itemIndex, 1);
+      } else {
+        updatedItems[itemIndex] = updatedItem;
+      }
     }
 
     const cart = buildCartSnapshot(updatedItems);
     if (!Number.isSafeInteger(cart.totalPence)) {
       return { error: "The resulting basket total is too large." };
     }
-    sessions.set(sessionId, updatedItems);
-    return { cart };
+
+    return {
+      product,
+      currentQuantity,
+      nextQuantity,
+      cart,
+      apply() {
+        if (nextQuantity !== currentQuantity) {
+          sessions.set(sessionId, updatedItems);
+        }
+        return cart;
+      },
+    };
+  }
+
+  function updateQuantity(
+    sessionId: string,
+    item: CartItem,
+    operation: "add" | "set",
+  ): CartUpdateResult {
+    const plan = planQuantityChange(sessionId, item, operation);
+    return "error" in plan ? { error: plan.error } : { cart: plan.apply() };
   }
 
   return {
@@ -100,6 +129,8 @@ export function createCartService(
     getCart(sessionId: string): CartSnapshot {
       return buildCartSnapshot(getCartItems(sessionId));
     },
+
+    planQuantityChange,
 
     addToCart(sessionId: string, item: CartItem): CartUpdateResult {
       return updateQuantity(sessionId, item, "add");

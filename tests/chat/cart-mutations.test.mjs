@@ -16,6 +16,13 @@ function cedarDuskCart(quantity) {
   };
 }
 
+function execute(candidate) {
+  const action = candidate.review();
+  assert.equal("reason" in action, false, action.reason);
+  const { content, cart } = action.execute();
+  return { content, cart };
+}
+
 test("prepares without writing and adds to the latest quantity of an existing line", () => {
   const sessionId = cartService.resolveGuestSession(undefined);
   const add = addToCart.forGuestSession(sessionId);
@@ -23,9 +30,9 @@ test("prepares without writing and adds to the latest quantity of an existing li
   const second = add.prepare({ productId, quantity: 3 });
   assert.deepEqual(cartService.getCart(sessionId), emptyCart);
 
-  assert.deepEqual(first().cart, cedarDuskCart(2));
+  assert.deepEqual(execute(first).cart, cedarDuskCart(2));
   const cart = cedarDuskCart(5);
-  assert.deepEqual(second(), { content: JSON.stringify(cart), cart });
+  assert.deepEqual(execute(second), { content: JSON.stringify(cart), cart });
   assert.deepEqual(getCart.forGuestSession(sessionId).prepare({})().cart, cart);
 });
 
@@ -42,9 +49,15 @@ test("sets the exact quantity and removes the line with zero", () => {
     totalPence: 8900,
     currency: "GBP",
   };
-  const initial = set.prepare({ productId, quantity: 2 })().cart;
+  const initial = cartService.addToCart(sessionId, {
+    productId,
+    quantity: 2,
+  }).cart;
   assert.deepEqual(initial, cedarDuskCart(2));
-  set.prepare({ productId: harbourClassic.productId, quantity: 1 })();
+  cartService.setCartQuantity(sessionId, {
+    productId: harbourClassic.productId,
+    quantity: 1,
+  });
 
   const update = set.prepare({ productId, quantity: 4 });
   assert.deepEqual(cartService.getCart(sessionId).items, [
@@ -56,11 +69,14 @@ test("sets the exact quantity and removes the line with zero", () => {
     totalPence: 24900,
     currency: "GBP",
   };
-  assert.deepEqual(update(), { content: JSON.stringify(cart), cart });
+  assert.deepEqual(execute(update), { content: JSON.stringify(cart), cart });
   const remove = set.prepare({ productId, quantity: 0 });
-  assert.deepEqual(remove().cart, otherItemCart);
+  assert.deepEqual(execute(remove).cart, otherItemCart);
+  assert.deepEqual(remove.review(), {
+    reason: "Cedar Dusk is no longer in your basket.",
+  });
   assert.deepEqual(
-    remove().cart,
+    cartService.setCartQuantity(sessionId, { productId, quantity: 0 }).cart,
     otherItemCart,
     "removing an absent line leaves the other item intact",
   );
@@ -71,7 +87,7 @@ test("rejects invalid quantities during preparation and leaves the basket intact
   const sessionId = cartService.resolveGuestSession(undefined);
   const add = addToCart.forGuestSession(sessionId);
   const set = setCartQuantity.forGuestSession(sessionId);
-  const initial = add.prepare({ productId, quantity: 2 })().cart;
+  const initial = execute(add.prepare({ productId, quantity: 2 })).cart;
 
   assert.throws(() => add.prepare({ productId, quantity: 0 }), { status: 400 });
   for (const tool of [add, set]) {
@@ -101,20 +117,18 @@ test("rejects unknown and unavailable products at execution without a basket cha
   const sessionId = cartService.resolveGuestSession(undefined);
   const add = addToCart.forGuestSession(sessionId);
   const set = setCartQuantity.forGuestSession(sessionId);
-  const initial = add.prepare({ productId, quantity: 2 })().cart;
+  const initial = execute(add.prepare({ productId, quantity: 2 })).cart;
 
   for (const tool of [add, set]) {
     const unknown = tool.prepare({ productId: "unknown-product", quantity: 1 });
-    assert.throws(unknown, {
-      message: "That product is not in the catalog.",
-      status: 400,
+    assert.deepEqual(unknown.review(), {
+      reason: "That product is not in the catalog.",
     });
     assert.deepEqual(cartService.getCart(sessionId), initial);
 
     const unavailable = tool.prepare({ productId: "rose-veil", quantity: 1 });
-    assert.throws(unavailable, {
-      message: "Rose Veil is out of stock.",
-      status: 400,
+    assert.deepEqual(unavailable.review(), {
+      reason: "Rose Veil is out of stock.",
     });
     assert.deepEqual(cartService.getCart(sessionId), initial);
   }
@@ -124,17 +138,15 @@ test("rejects quantities and totals outside the safe integer range without savin
   const sessionId = cartService.resolveGuestSession(undefined);
   const add = addToCart.forGuestSession(sessionId);
   const set = setCartQuantity.forGuestSession(sessionId);
-  const initial = add.prepare({ productId, quantity: 2 })().cart;
+  const initial = execute(add.prepare({ productId, quantity: 2 })).cart;
   const tooLarge = { productId, quantity: Number.MAX_SAFE_INTEGER };
 
-  assert.throws(add.prepare(tooLarge), {
-    message: "The resulting basket quantity is too large.",
-    status: 400,
+  assert.deepEqual(add.prepare(tooLarge).review(), {
+    reason: "The resulting basket quantity is too large.",
   });
   assert.deepEqual(cartService.getCart(sessionId), initial);
-  assert.throws(set.prepare(tooLarge), {
-    message: "The resulting basket total is too large.",
-    status: 400,
+  assert.deepEqual(set.prepare(tooLarge).review(), {
+    reason: "The resulting basket total is too large.",
   });
   assert.deepEqual(cartService.getCart(sessionId), initial);
 });
@@ -143,11 +155,10 @@ test("keeps changes to the same product isolated by guest session", () => {
   const first = cartService.resolveGuestSession(undefined);
   const second = cartService.resolveGuestSession(undefined);
   const addFirst = addToCart.forGuestSession(first);
-  const setSecond = setCartQuantity.forGuestSession(second);
 
-  addFirst.prepare({ productId, quantity: 2 })();
+  execute(addFirst.prepare({ productId, quantity: 2 }));
   assert.deepEqual(cartService.getCart(second), emptyCart);
-  setSecond.prepare({ productId, quantity: 7 })();
+  cartService.setCartQuantity(second, { productId, quantity: 7 });
   assert.deepEqual(cartService.getCart(first), cedarDuskCart(2));
   assert.deepEqual(cartService.getCart(second), cedarDuskCart(7));
 });

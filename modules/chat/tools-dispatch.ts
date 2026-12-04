@@ -2,6 +2,7 @@ import type { Message, ToolCall } from "ollama";
 import type { Product } from "@/modules/catalog/types";
 import type {
   ActivityLabel,
+  ApprovalCandidate,
   ChatSuccessResponse,
   ToolRegistration,
 } from "./types";
@@ -10,6 +11,8 @@ import * as listProducts from "./tools/list-products";
 import * as searchProducts from "./tools/search-products";
 import * as getProductById from "./tools/get-product-by-id";
 import * as getCart from "./tools/cart/get-cart";
+import * as addToCart from "./tools/cart/add-to-cart";
+import * as setCartQuantity from "./tools/cart/set-cart-quantity";
 
 export type ToolRegistry = Readonly<Record<string, ToolRegistration>>;
 
@@ -27,6 +30,8 @@ export function getToolRegistry(guestSessionId?: string): ToolRegistry {
   return {
     ...productTools,
     [getCart.name]: getCart.forGuestSession(guestSessionId),
+    [addToCart.name]: addToCart.forGuestSession(guestSessionId),
+    [setCartQuantity.name]: setCartQuantity.forGuestSession(guestSessionId),
   };
 }
 
@@ -44,6 +49,7 @@ export function dispatchToolCalls(
 ): {
   toolNames: string[];
   toolResults: Message[];
+  approvalCandidates: ApprovalCandidate[];
   products?: Product[];
   eligibleProducts?: Product[];
   productView?: ChatSuccessResponse["productView"];
@@ -52,21 +58,28 @@ export function dispatchToolCalls(
   const preparedCalls = toolCalls.map((toolCall) => {
     const name = toolCall.function.name;
     const registration = registry[name];
-    if (!registration) {
+    if (!Object.hasOwn(registry, name)) {
       throw new ToolDispatchError("Ollama requested an unsupported tool.", 502);
     }
-
-    return {
-      name,
-      execute: registration.prepare(toolCall.function.arguments),
-    };
+    const arguments_ = toolCall.function.arguments;
+    return registration.approval === "required"
+      ? { candidate: registration.prepare(arguments_) }
+      : { name, execute: registration.prepare(arguments_) };
   });
 
   let products: Product[] | undefined;
   let eligibleProducts: Product[] | undefined;
   let productView: ChatSuccessResponse["productView"];
   let cart: ChatSuccessResponse["cart"];
-  const toolResults: Message[] = preparedCalls.map(({ name, execute }) => {
+  const toolNames: string[] = [];
+  const toolResults: Message[] = [];
+  const approvalCandidates: ApprovalCandidate[] = [];
+  for (const prepared of preparedCalls) {
+    if (prepared.candidate) {
+      approvalCandidates.push(prepared.candidate);
+      continue;
+    }
+    const { name, execute } = prepared;
     const label = activityLabels[name];
     if (label) {
       onActivity?.(label);
@@ -76,17 +89,24 @@ export function dispatchToolCalls(
       products = result.products;
       productView = result.productView ?? "compact";
     }
-    if (result.eligibleProducts !== undefined)
+    if (result.eligibleProducts !== undefined) {
       eligibleProducts = result.eligibleProducts;
+    }
     if (result.cart !== undefined) {
       cart = result.cart;
     }
-    return { role: "tool", tool_name: name, content: result.content };
-  });
+    toolNames.push(name);
+    toolResults.push({
+      role: "tool",
+      tool_name: name,
+      content: result.content,
+    });
+  }
 
   return {
-    toolNames: preparedCalls.map(({ name }) => name),
+    toolNames,
     toolResults,
+    approvalCandidates,
     ...(products === undefined ? {} : { products, productView }),
     ...(eligibleProducts === undefined ? {} : { eligibleProducts }),
     ...(cart === undefined ? {} : { cart }),

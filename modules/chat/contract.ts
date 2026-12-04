@@ -13,6 +13,62 @@ export const ChatRequestSchema = z.object({
 
 export const ProductViewSchema = z.enum(["compact", "detailed"]);
 
+const ApprovalDecisionSchema = z.enum(["approve", "cancel"]);
+const ProposalIdSchema = z.uuid();
+
+export const ApprovalReviewSchema = z.strictObject({
+  title: z.string().min(1),
+  approveLabel: z.string().min(1),
+  details: z.array(
+    z.strictObject({
+      label: z.string().min(1),
+      value: z.union([
+        z.string(),
+        z.strictObject({ pence: z.number().int().nonnegative() }),
+      ]),
+    }),
+  ),
+});
+
+const ApprovalProposalSchema = z.object({
+  id: ProposalIdSchema,
+  review: ApprovalReviewSchema,
+});
+
+export const ApprovalRequestSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("decision"),
+    proposalId: ProposalIdSchema,
+    decision: ApprovalDecisionSchema,
+  }),
+  z.strictObject({ type: z.literal("reply"), proposalId: ProposalIdSchema }),
+]);
+
+const outcomeFields = {
+  proposalId: ProposalIdSchema,
+  summary: z.string().min(1),
+};
+
+export const ApprovalOutcomeSchema = z.discriminatedUnion("status", [
+  z.object({
+    ...outcomeFields,
+    status: z.literal("approved"),
+    cart: CartSnapshotSchema.optional(),
+  }),
+  z.object({ ...outcomeFields, status: z.literal("cancelled") }),
+  z.object({
+    ...outcomeFields,
+    status: z.literal("replaced"),
+    replacement: ApprovalProposalSchema,
+  }),
+  z.object({ ...outcomeFields, status: z.literal("unavailable") }),
+  z.object({ ...outcomeFields, status: z.literal("closed") }),
+]);
+
+export const ApprovalReplySchema = z.object({
+  content: z.string().trim().min(1),
+});
+
 export const ChatSuccessResponseSchema = z.object({
   content: z.string(),
   toolNames: z.array(z.string()).optional(),
@@ -21,6 +77,7 @@ export const ChatSuccessResponseSchema = z.object({
   productView: ProductViewSchema.optional(),
   recommendedProductIds: z.array(z.string()).optional(),
   cart: CartSnapshotSchema.optional(),
+  proposal: ApprovalProposalSchema.optional(),
 });
 
 export const ChatErrorResponseSchema = z.object({

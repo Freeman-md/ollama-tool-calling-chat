@@ -50,4 +50,8 @@ export function prepare(arguments_: unknown): () => ToolResult {
   };
 }
 
-export const tool = { definition, prepare } satisfies ToolRegistration;
+export const tool = {
+  definition,
+  approval: "direct",
+  prepare,
+} satisfies ToolRegistration;

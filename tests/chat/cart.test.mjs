@@ -9,7 +9,6 @@ import { ChatMessage } from "@/app/_components/ChatMessage";
 import { POST } from "@/app/api/chat/route";
 import { cartService, createCartService } from "@/modules/cart/service";
 import { runChat } from "@/modules/chat/agent";
-import { forGuestSession as addToCartForGuestSession } from "@/modules/chat/tools/cart/add-to-cart";
 import {
   dispatchToolCalls,
   getToolRegistry,
@@ -79,7 +78,14 @@ test("streams the server basket for the same guest across turns and isolates a s
   const tools = chat.mock.calls[0].arguments[0].tools;
   assert.deepEqual(
     tools.map((tool) => tool.function.name),
-    ["list_products", "search_products", "get_product_by_id", "get_cart"],
+    [
+      "list_products",
+      "search_products",
+      "get_product_by_id",
+      "get_cart",
+      "add_to_cart",
+      "set_cart_quantity",
+    ],
   );
 
   sessions.set(cookie.value, [
@@ -214,13 +220,13 @@ test("preserves both the basket and product cards in a recommendation reply", as
   assert.deepEqual(result.recommendedProductIds, ["cedar-dusk"]);
 });
 
-test("live chat excludes both basket mutations, rejects calls to them and still reads the basket", async (t) => {
+test("chat exposes both basket proposals without mutating the basket and still reads it", async (t) => {
   const sessionId = cartService.resolveGuestSession(undefined);
   const arguments_ = { productId: "cedar-dusk", quantity: 1 };
-  const cart = addToCartForGuestSession(sessionId).prepare({
+  const cart = cartService.addToCart(sessionId, {
     ...arguments_,
     quantity: 2,
-  })().cart;
+  }).cart;
   const mutationNames = ["add_to_cart", "set_cart_quantity"];
   const modelResponses = [
     ...mutationNames.map((name) => ({
@@ -234,21 +240,21 @@ test("live chat excludes both basket mutations, rejects calls to them and still 
     message: modelResponses.shift(),
   }));
 
-  for (const content of [
-    "Add Cedar Dusk to my basket.",
-    "Set Cedar Dusk to 1.",
-  ]) {
+  const requests = [
+    { content: "Add Cedar Dusk to my basket.", label: "Add to basket" },
+    { content: "Set Cedar Dusk to 1.", label: "Update quantity" },
+  ];
+  for (const { content, label } of requests) {
     const response = await requestBasket(
       [{ role: "user", content }],
       sessionId,
     );
-    assert.deepEqual(await readEvents(response), [
-      { type: "error", error: "Ollama requested an unsupported tool." },
-    ]);
+    const review = (await readEvents(response)).at(-1).data.proposal.review;
+    assert.equal(review.approveLabel, label);
     const { tools } = chat.mock.calls.at(-1).arguments[0];
     assert.equal(
-      tools.some((tool) => mutationNames.includes(tool.function.name)),
-      false,
+      tools.filter((tool) => mutationNames.includes(tool.function.name)).length,
+      2,
     );
     assert.deepEqual(cartService.getCart(sessionId), cart);
   }
