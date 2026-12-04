@@ -2,9 +2,12 @@ import { z } from "zod";
 import { CartSnapshotSchema } from "@/modules/cart/types";
 import { ProductSchema } from "@/modules/catalog/types";
 
+const ProposalIdSchema = z.uuid();
+
 export const ChatMessageSchema = z.object({
   role: z.enum(["user", "assistant"]),
   content: z.string(),
+  approvalProposalId: ProposalIdSchema.optional(),
 });
 
 export const ChatRequestSchema = z.object({
@@ -14,7 +17,6 @@ export const ChatRequestSchema = z.object({
 export const ProductViewSchema = z.enum(["compact", "detailed"]);
 
 const ApprovalDecisionSchema = z.enum(["approve", "cancel"]);
-const ProposalIdSchema = z.uuid();
 
 export const ApprovalReviewSchema = z.strictObject({
   title: z.string().min(1),

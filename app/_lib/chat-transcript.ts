@@ -73,7 +73,7 @@ export function beginChatTurn(
 }
 
 export function toChatHistory(messages: DisplayMessage[]): ChatMessage[] {
-  return messages.flatMap(({ role, content, products }) => {
+  return messages.flatMap(({ role, content, products, approvalProposalId }) => {
     if (role === "assistant" && products?.length) {
       const shown = products.map(({ name, id }) => `${name} (ID: ${id})`);
       return [
@@ -82,6 +82,9 @@ export function toChatHistory(messages: DisplayMessage[]): ChatMessage[] {
           content: `${content}\nCatalog products shown: ${shown.join(", ")}.`,
         },
       ];
+    }
+    if (role === "user" && approvalProposalId) {
+      return [{ role, content, approvalProposalId }];
     }
     return content ? [{ role, content }] : [];
   });
@@ -158,7 +161,12 @@ export function beginDecision(
       decision,
       retry: false,
     }),
-    { id: shopperId, role: "user", content: label },
+    {
+      id: shopperId,
+      role: "user",
+      content: label,
+      approvalProposalId: proposalId,
+    },
   ];
 }
 

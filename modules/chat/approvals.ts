@@ -17,6 +17,7 @@ export type DecisionReceipt = {
   decision: ApprovalDecisionRequest["decision"];
   outcome: RecordedOutcome;
   title: string;
+  buttonLabel: string;
   result?: string;
 };
 type ProposalState =
@@ -38,6 +39,17 @@ const proposals = new Map<
   { sessionId: string; state: ProposalState }
 >();
 const replyTimeoutMs = 75_000;
+
+function getDecidedState(sessionId: string | undefined, proposalId: string) {
+  const proposal = proposals.get(proposalId);
+  if (
+    proposal &&
+    proposal.sessionId === sessionId &&
+    proposal.state.status === "decided"
+  ) {
+    return proposal.state;
+  }
+}
 
 function openProposal(
   turn: ApprovalTurn,
@@ -165,9 +177,19 @@ export const approvalService = {
     }
     proposal.state = {
       status: "decided",
-      receipt: { decision, outcome, title: review.title, result },
+      receipt: {
+        decision,
+        outcome,
+        title: review.title,
+        buttonLabel: decision === "approve" ? review.approveLabel : "Cancel",
+        result,
+      },
     };
     return outcome;
+  },
+
+  getReceipt(sessionId: string, proposalId: string) {
+    return getDecidedState(sessionId, proposalId)?.receipt;
   },
 
   reply(
@@ -175,18 +197,13 @@ export const approvalService = {
     proposalId: string,
     generate: (receipt: DecisionReceipt) => Promise<ApprovalReply>,
   ): Promise<ApprovalReply> {
-    const proposal = proposals.get(proposalId);
-    if (
-      !proposal ||
-      proposal.sessionId !== sessionId ||
-      proposal.state.status !== "decided"
-    ) {
+    const state = getDecidedState(sessionId, proposalId);
+    if (!state) {
       throw new ToolDispatchError(
         "This decision result could not be found.",
         404,
       );
     }
-    const { state } = proposal;
     if (!state.reply) {
       let deadline: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<never>((_, reject) => {

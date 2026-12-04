@@ -19,6 +19,7 @@ import {
 import {
   requestApprovalDecision,
   requestApprovalReply,
+  requestChat,
 } from "@/app/_lib/request";
 import { POST as postApproval } from "@/app/api/chat/approval/route";
 import { POST as postChat } from "@/app/api/chat/route";
@@ -384,7 +385,7 @@ test("recovers a lost decision response and failed acknowledgement independently
   const responses = [
     calls(add(1)),
     new Error("Synthetic Ollama failure"),
-    reply("Of course."),
+    reply("Yes, the add succeeded."),
     reply("I added one Cedar Dusk."),
   ];
   const model = t.mock.method(ollama, "chat", async () => {
@@ -396,6 +397,9 @@ test("recovers a lost decision response and failed acknowledgement independently
   const wireCommands = [];
   t.mock.method(globalThis, "fetch", async (path, request) => {
     const payload = JSON.parse(request.body);
+    if (path === "/api/chat") {
+      return postChat(localRequest(path, payload, session));
+    }
     wireCommands.push(payload);
     const response = await postApproval(localRequest(path, payload, session));
     if (wireCommands.length === 1) {
@@ -456,9 +460,15 @@ test("recovers a lost decision response and failed acknowledgement independently
   );
   assert.match(confirmed, />Approved</);
   assert.match(confirmed, />Retry reply</);
-  messages = beginChatTurn(messages, "Thanks", 7, 8);
+  messages = beginChatTurn(messages, "Did the add succeed?", 7, 8);
   assert.equal(getChatPause(messages), "reply");
-  assert.equal((await chat(session, "Thanks")).content, "Of course.");
+  assert.equal(
+    (await requestChat(toChatHistory(messages))).content,
+    "Yes, the add succeeded.",
+  );
+  const continuation = model.mock.calls[2].arguments[0].messages;
+  assert.match(continuation[0].content, /Added 1 × Cedar Dusk to your basket/);
+  assert.deepEqual(continuation[1], shopper("Add to basket"));
 
   messages = beginReplyRetry(messages, proposal.id);
   const recovered = await requestApprovalReply(proposal.id);
@@ -482,6 +492,64 @@ test("recovers a lost decision response and failed acknowledgement independently
     1,
   );
   assert.equal(cartQuantity(session), 1);
+});
+
+test("ordinary chat receives an unavailable outcome only for the guest who decided it", async (t) => {
+  const session = cartService.resolveGuestSession(undefined);
+  const otherGuest = cartService.resolveGuestSession(undefined);
+  const product = getProductById(productId);
+  const { availability } = product;
+  t.after(() => {
+    product.availability = availability;
+  });
+  const responses = [
+    calls(add(1)),
+    reply("Cedar Dusk is out of stock."),
+    reply("Which action are you asking about?"),
+  ];
+  const model = t.mock.method(ollama, "chat", async () => responses.shift());
+  const { proposal } = await chat(session, "Add Cedar Dusk.");
+  product.availability = "out_of_stock";
+  const { outcome } = await decide(session, proposal);
+  assert.equal(outcome.status, "unavailable");
+
+  let activeSession = session;
+  t.mock.method(globalThis, "fetch", async (path, request) =>
+    postChat(localRequest(path, JSON.parse(request.body), activeSession)),
+  );
+  let messages = [
+    {
+      id: 0,
+      role: "assistant",
+      content: "",
+      approval: { proposal, status: "open" },
+    },
+  ];
+  messages = beginDecision(messages, proposal.id, "approve", 1);
+  messages = completeDecision(messages, outcome, 2);
+  assert.equal(getChatPause(messages), undefined);
+  messages = beginChatTurn(messages, "Why did that not work?", 3, 4);
+  const history = toChatHistory(messages);
+
+  assert.equal(
+    (await requestChat(history)).content,
+    "Cedar Dusk is out of stock.",
+  );
+  const ownContext = model.mock.calls[1].arguments[0].messages;
+  assert.match(
+    ownContext[0].content,
+    /"status":"unavailable","summary":"Cedar Dusk is out of stock\."/,
+  );
+  assert.deepEqual(ownContext[1], shopper("Add to basket"));
+  activeSession = otherGuest;
+  assert.equal(
+    (await requestChat(history)).content,
+    "Which action are you asking about?",
+  );
+  const foreignContext = model.mock.calls[2].arguments[0].messages;
+  assert.doesNotMatch(foreignContext[0].content, /Cedar Dusk is out of stock/);
+  assert.equal(cartQuantity(session), 0);
+  assert.equal(cartQuantity(otherGuest), 0);
 });
 
 test("a stalled acknowledgement expires and a reply retry keeps the same receipt", async (t) => {

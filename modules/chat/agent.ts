@@ -22,6 +22,42 @@ const assistantInstructions = [
   "When the shopper is asked which action to review first, wait for their choice. Call only the chosen approval tool when they choose. Ask a clarifying question if their choice is unclear.",
 ].join(" ");
 
+function decisionContext(messages: ChatMessage[], sessionId?: string) {
+  if (!sessionId) {
+    return "";
+  }
+  const receipts = messages.flatMap(
+    ({ role, content, approvalProposalId }, index) => {
+      if (role !== "user" || !approvalProposalId) {
+        return [];
+      }
+      const receipt = approvalService.getReceipt(sessionId, approvalProposalId);
+      if (!receipt || receipt.buttonLabel !== content) {
+        return [];
+      }
+      const { outcome, title, buttonLabel } = receipt;
+      return [
+        {
+          messageNumber: index + 1,
+          title,
+          buttonLabel,
+          status: outcome.status,
+          summary: outcome.summary,
+          cart: outcome.status === "approved" ? outcome.cart : undefined,
+          updatedReview:
+            outcome.status === "replaced"
+              ? outcome.replacement.review
+              : undefined,
+        },
+      ];
+    },
+  );
+  if (!receipts.length) {
+    return "";
+  }
+  return `\nThese saved server outcomes refer to shopper decisions in this conversation. Use them to answer questions about those decisions. Use get_cart for the current basket.\n${JSON.stringify(receipts)}`;
+}
+
 function buildResponse({
   content,
   products,
@@ -80,8 +116,14 @@ export async function runChat(
     : "";
   const ollamaTools = Object.values(registry).map((tool) => tool.definition);
   const conversation: Message[] = [
-    { role: "system", content: assistantInstructions + reviewContext },
-    ...messages,
+    {
+      role: "system",
+      content:
+        assistantInstructions +
+        reviewContext +
+        decisionContext(messages, guestSessionId),
+    },
+    ...messages.map(({ role, content }) => ({ role, content })),
   ];
   const executedToolNames: string[] = [];
   let toolRounds = 0;
