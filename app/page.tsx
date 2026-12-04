@@ -9,16 +9,14 @@ export default function Home() {
     messages,
     draft,
     setDraft,
-    isPending,
-    isDeciding,
+    pause,
     error,
     sendMessage,
-    decideApproval,
-    retryApprovalReply,
+    decide,
+    retryReply,
   } = useChat();
   const transcriptClass = `transcript ${messages.length ? "has-messages" : ""}`;
   const isEmpty = messages.length === 0;
-  const isBusy = isDeciding || isPending;
 
   return (
     <main className="chat-shell">
@@ -49,9 +47,8 @@ export default function Home() {
               <ChatMessage
                 key={message.id}
                 message={message}
-                isBusy={isBusy}
-                onApprovalDecision={decideApproval}
-                onRetryApprovalReply={retryApprovalReply}
+                onDecision={decide}
+                onRetryReply={retryReply}
               />
             ))}
           </div>
@@ -60,8 +57,7 @@ export default function Home() {
 
       <ChatComposer
         draft={draft}
-        isPending={isPending}
-        isDeciding={isDeciding}
+        pause={pause}
         error={error}
         onDraftChange={setDraft}
         onSend={sendMessage}

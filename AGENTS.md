@@ -18,6 +18,14 @@
 - Preserve existing request and response contracts, errors, and tool behavior unless the task explicitly changes them. Use the shared Zod schemas for validation and tool parameter definitions; validate a batch of tool calls before executing any of them.
 - Use `@/` for cross-folder imports and `./` for sibling imports, following the existing project pattern.
 
+## Delivery workflows
+
+1. **Feature design.** Use `feature-design` to work through material changes in shopper behaviour, tool permissions, or checkout with the owner. Keep the living brief in `docs/designs/` and get approval on the exact revision before authoring a milestone.
+2. **Milestone delivery.** Use `milestone-authoring` to turn the approved brief into an executable contract at `.agents/milestones/active.md`. Keep that file locally ignored. Use `milestone-workflow` only for **Run Active Milestone**, **Resume Active Milestone**, or **Sync After Merge**. Implementation uses the approved feature branch and one PR with independent review. The owner merges, and Sync verifies the merge before updating the checkout.
+3. **Browser QA.** Use `browser-qa` when a browser walkthrough adds required evidence. Use a fresh synthetic shopper session and local Ollama for local journeys. Record the observed result and distinguish it from automated fixture tests and hosted checks.
+4. **Security hardening.** Use `security-hardening` when requested or required by the approved scope. Focus on the affected session, approval, order, or provider boundary and verify fixes with targeted tests.
+5. **Release.** Use `release-workflow` for requested release readiness or an authorized deployment. Follow the approved target and capture evidence from the intended environment. Production writes require explicit authorization.
+
 ## Completion and verification
 
 - Add or update focused tests for changed behavior and important failure cases. Preserve existing regression tests.

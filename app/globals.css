@@ -175,26 +175,8 @@ textarea {
 .assistant-activity + .assistant-reply {
   margin-top: 6px;
 }
-.message .approval-reply-error {
-  color: #a4372c;
-  font-size: 14px;
-}
-.approval-reply-retry {
-  background: #fff;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  color: var(--ink);
-  cursor: pointer;
-  font-size: 13px;
-  margin-top: 8px;
-  min-height: 36px;
-  padding: 0 12px;
-}
-.approval-reply-retry:disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-.basket-summary {
+.basket-summary,
+.approval-card {
   background: #fff;
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -228,8 +210,6 @@ textarea {
   flex-shrink: 0;
 }
 .message .basket-empty,
-.message .basket-change,
-.message .basket-notice,
 .message .basket-total {
   font-size: inherit;
   line-height: 1.5;
@@ -239,49 +219,73 @@ textarea {
   margin-top: 12px;
   padding-top: 10px;
 }
-.message .basket-notice {
-  color: #6c6963;
-  margin-bottom: 10px;
+.approval-heading,
+.approval-details > div {
+  display: flex;
+  gap: 8px 16px;
+  justify-content: space-between;
 }
-.basket-approval-controls {
-  align-items: center;
+.approval-heading {
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.approval-heading h2 {
+  font-size: 15px;
+  margin: 0;
+}
+.approval-heading strong,
+.approval-details dt {
+  color: #6c6963;
+}
+.approval-details {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 0;
+}
+.approval-details dd {
+  margin: 0;
+  text-align: right;
+}
+.approval-total {
+  border-top: 1px solid var(--line);
+  font-weight: 600;
+  padding-top: 8px;
+}
+.message .approval-note {
+  font-size: 14px;
+  line-height: 1.5;
+  margin-top: 12px;
+}
+.approval-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  justify-content: space-between;
+  gap: 8px;
   margin-top: 14px;
 }
-.basket-expiry {
-  color: #6c6963;
-  font-size: 12px;
-}
-.basket-approval-buttons {
-  display: flex;
-  gap: 8px;
-}
-.basket-approval-buttons button {
+.approval-actions button {
   background: #fff;
-  border: 1px solid var(--line);
+  border: 1px solid #d6d2cb;
   border-radius: 10px;
   color: var(--ink);
   cursor: pointer;
   font-weight: 600;
   min-height: 40px;
-  padding: 0 13px;
+  padding: 6px 12px;
 }
-.basket-approval-buttons .basket-approve {
+.approval-actions .approval-confirm {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
 }
-.basket-approval-buttons button:disabled {
+.approval-actions button:disabled {
+  background: #f4f2ef;
+  border-color: var(--line);
+  color: #6c6963;
   cursor: default;
-  opacity: 0.55;
 }
-.message .basket-decision-error {
-  color: #a4372c;
-  font-size: 13px;
-  margin-top: 10px;
+.approval-actions button:focus-visible {
+  outline: 2px solid #56514a;
+  outline-offset: 3px;
 }
 .catalog-matches {
   margin-top: 22px;

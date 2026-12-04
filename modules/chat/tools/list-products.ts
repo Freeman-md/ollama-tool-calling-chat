@@ -47,6 +47,6 @@ export function prepare(arguments_: unknown): () => ToolResult {
 
 export const tool = {
   definition,
-  effect: "read",
+  approval: "direct",
   prepare,
 } satisfies ToolRegistration;
