@@ -1,37 +1,31 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { ApprovalRequest, ChatMessage } from "@/modules/chat/types";
+import type { ApprovalDecision } from "@/modules/chat/types";
 import {
-  requestApproval,
+  beginChatTurn,
+  beginDecision,
+  beginReplyRetry,
+  completeChatTurn,
+  completeDecision,
+  completeDecisionReply,
+  failDecision,
+  getChatPause,
+  toChatHistory,
+  type DisplayMessage,
+} from "@/app/_lib/chat-transcript";
+import {
+  requestApprovalDecision,
   requestApprovalReply,
   requestChat,
 } from "@/app/_lib/request";
-import {
-  closePendingProposals,
-  completeReply,
-  recordApprovalReceipt,
-  setApprovalReplyState,
-  toChatMessage,
-  type DisplayMessage,
-} from "@/app/_lib/chat-transcript";
-
-function isNearBottom() {
-  return (
-    document.documentElement.scrollHeight -
-      window.innerHeight -
-      window.scrollY <=
-    120
-  );
-}
 
 export function useChat() {
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [isDeciding, setIsDeciding] = useState(false);
+  const transcript = useRef(messages);
   const nextMessageId = useRef(0);
   const shouldFollow = useRef(false);
-  const requestInFlight = useRef(false);
-  const isPending = messages.some((message) => message.isPending);
+  const pause = getChatPause(messages);
 
   useLayoutEffect(() => {
     if (!shouldFollow.current) return;
@@ -46,35 +40,47 @@ export function useChat() {
     shouldFollow.current = false;
   }, [messages]);
 
+  function updateMessages(
+    update: (current: DisplayMessage[]) => DisplayMessage[],
+  ) {
+    // Check and update the transcript before React batches consecutive events.
+    const current = transcript.current;
+    const next = update(current);
+    if (next === current) {
+      return false;
+    }
+    transcript.current = next;
+    setMessages(next);
+    return true;
+  }
+
+  function followIfNearBottom() {
+    const distanceFromBottom =
+      document.documentElement.scrollHeight -
+      window.innerHeight -
+      window.scrollY;
+    shouldFollow.current = distanceFromBottom <= 120;
+  }
+
   async function sendMessage() {
     const content = draft.trim();
-    if (!content || requestInFlight.current) {
-      return;
-    }
-    requestInFlight.current = true;
+    if (!content) return;
 
-    const userMessage: DisplayMessage = {
-      id: nextMessageId.current++,
-      role: "user",
-      content,
-    };
+    const shopperId = nextMessageId.current++;
     const replyId = nextMessageId.current++;
-    const conversation: ChatMessage[] = [
-      ...messages.filter((message) => !message.replyError).map(toChatMessage),
-      { role: userMessage.role, content: userMessage.content },
-    ];
+    const started = updateMessages((current) =>
+      beginChatTurn(current, content, shopperId, replyId),
+    );
+    if (!started) return;
+
+    const history = toChatHistory(transcript.current);
     shouldFollow.current = true;
-    setMessages((current) => [
-      ...closePendingProposals(current),
-      userMessage,
-      { id: replyId, role: "assistant", content: "", isPending: true },
-    ]);
     setDraft("");
     setError(null);
 
     try {
-      const result = await requestChat(conversation, (label) => {
-        setMessages((current) =>
+      const result = await requestChat(history, (label) => {
+        updateMessages((current) =>
           current.map((message) => {
             if (message.id !== replyId) return message;
             return {
@@ -85,90 +91,59 @@ export function useChat() {
         );
       });
 
-      shouldFollow.current = isNearBottom();
-      setMessages((current) => completeReply(current, replyId, result));
+      followIfNearBottom();
+      updateMessages((current) => completeChatTurn(current, replyId, result));
     } catch (caught) {
-      setMessages((current) => current.filter(({ id }) => id !== replyId));
+      updateMessages((current) => current.filter(({ id }) => id !== replyId));
       setError(
         caught instanceof Error
           ? caught.message
           : "Couldn’t get a reply from local Ollama. Check that Ollama is running, then try again.",
       );
-    } finally {
-      requestInFlight.current = false;
     }
   }
 
-  async function decideApproval(messageId: number, approval: ApprovalRequest) {
-    if (requestInFlight.current) {
-      throw new Error("Wait for the current chat request to finish.");
-    }
-    const proposal = messages
-      .find(({ id }) => id === messageId)
-      ?.approvals?.find(({ id }) => id === approval.proposalId);
-    if (!proposal || proposal.closed || proposal.receipt) {
-      return;
-    }
-    requestInFlight.current = true;
-    setIsDeciding(true);
-
+  async function loadDecisionReply(proposalId: string) {
     try {
-      const receipt = await requestApproval(approval);
-      const shopperMessageId = nextMessageId.current++;
-      const replyId = nextMessageId.current++;
-      shouldFollow.current = isNearBottom();
-      setMessages((current) =>
-        recordApprovalReceipt(
-          current,
-          messageId,
-          shopperMessageId,
-          replyId,
-          receipt,
-        ),
+      const reply = await requestApprovalReply(proposalId);
+      followIfNearBottom();
+      updateMessages((current) =>
+        completeDecisionReply(current, proposalId, reply),
       );
-      await finishApprovalReply(replyId, receipt.proposalId);
-    } finally {
-      requestInFlight.current = false;
-      setIsDeciding(false);
+    } catch {
+      updateMessages((current) => completeDecisionReply(current, proposalId));
     }
   }
 
-  async function finishApprovalReply(replyId: number, proposalId: string) {
-    try {
-      const result = await requestApprovalReply(proposalId);
-      shouldFollow.current = isNearBottom();
-      setMessages((current) => completeReply(current, replyId, result));
-    } catch (caught) {
-      const replyError =
-        caught instanceof Error
-          ? caught.message
-          : "Couldn’t get a reply to this decision.";
-      setMessages((current) =>
-        setApprovalReplyState(current, replyId, {
-          isPending: false,
-          replyError,
-        }),
-      );
-    }
-  }
-
-  async function retryApprovalReply(replyId: number) {
-    const reply = messages.find(({ id }) => id === replyId);
-    if (
-      requestInFlight.current ||
-      !reply?.replyError ||
-      !reply.approvalReplyFor
-    ) {
-      return;
-    }
-    requestInFlight.current = true;
-    setMessages((current) =>
-      setApprovalReplyState(current, replyId, { isPending: true }),
+  async function decide(proposalId: string, decision: ApprovalDecision) {
+    const shopperId = nextMessageId.current++;
+    const started = updateMessages((current) =>
+      beginDecision(current, proposalId, decision, shopperId),
     );
+    if (!started) return;
+
+    shouldFollow.current = true;
+    setError(null);
     try {
-      await finishApprovalReply(replyId, reply.approvalReplyFor);
-    } finally {
-      requestInFlight.current = false;
+      const outcome = await requestApprovalDecision({
+        type: "decision",
+        proposalId,
+        decision,
+      });
+      const replyId = nextMessageId.current++;
+      followIfNearBottom();
+      updateMessages((current) => completeDecision(current, outcome, replyId));
+      if (outcome.status !== "closed") {
+        await loadDecisionReply(proposalId);
+      }
+    } catch {
+      updateMessages((current) => failDecision(current, proposalId));
+    }
+  }
+
+  async function retryReply(proposalId: string) {
+    if (updateMessages((current) => beginReplyRetry(current, proposalId))) {
+      await loadDecisionReply(proposalId);
     }
   }
 
@@ -176,11 +151,10 @@ export function useChat() {
     messages,
     draft,
     setDraft,
-    isPending,
-    isDeciding,
+    pause,
     error,
     sendMessage,
-    decideApproval,
-    retryApprovalReply,
+    decide,
+    retryReply,
   };
 }

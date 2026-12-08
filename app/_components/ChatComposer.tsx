@@ -2,23 +2,27 @@ import type { ChangeEvent, FormEvent, KeyboardEvent } from "react";
 
 type ChatComposerProps = {
   draft: string;
-  isPending: boolean;
-  isDeciding: boolean;
+  pause?: "reply" | "decision";
   error: string | null;
   onDraftChange: (draft: string) => void;
   onSend: () => void;
 };
 
+const pausePlaceholders = {
+  decision: "Waiting for the decision result…",
+  reply: "Waiting for a reply…",
+};
+
 export function ChatComposer({
   draft,
-  isPending,
-  isDeciding,
+  pause,
   error,
   onDraftChange,
   onSend,
 }: ChatComposerProps) {
-  const placeholder = isPending ? "Waiting for a reply…" : "Send a message";
-  const isSendDisabled = !draft.trim() || isPending || isDeciding;
+  const placeholder = pause ? pausePlaceholders[pause] : "Send a message";
+  const isPaused = pause !== undefined;
+  const isSendDisabled = !draft.trim() || isPaused;
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -44,7 +48,7 @@ export function ChatComposer({
           placeholder={placeholder}
           rows={1}
           value={draft}
-          disabled={isPending}
+          disabled={isPaused}
           onChange={handleDraftChange}
           onKeyDown={handleKeyDown}
         />

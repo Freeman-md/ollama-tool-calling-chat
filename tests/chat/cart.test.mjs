@@ -9,7 +9,6 @@ import { ChatMessage } from "@/app/_components/ChatMessage";
 import { POST } from "@/app/api/chat/route";
 import { cartService, createCartService } from "@/modules/cart/service";
 import { runChat } from "@/modules/chat/agent";
-import { approvalService } from "@/modules/chat/approvals";
 import {
   dispatchToolCalls,
   getToolRegistry,
@@ -86,18 +85,13 @@ test("streams the server basket for the same guest across turns and isolates a s
       "get_cart",
       "add_to_cart",
       "set_cart_quantity",
-      "prepare_checkout",
     ],
   );
 
-  sessions.set(cookie.value, {
-    revision: 1,
-    orders: [],
-    items: [
-      { productId: "cedar-dusk", quantity: 2 },
-      { productId: "harbour-classic", quantity: 3 },
-    ],
-  });
+  sessions.set(cookie.value, [
+    { productId: "cedar-dusk", quantity: 2 },
+    { productId: "harbour-classic", quantity: 3 },
+  ]);
   const populatedCart = {
     items: [
       { productId: "cedar-dusk", name: "Cedar Dusk", quantity: 2 },
@@ -216,7 +210,7 @@ test("preserves both the basket and product cards in a recommendation reply", as
         content: "Recommend a woody fragrance and show my basket.",
       },
     ],
-    { turn: approvalService.beginTurn(guestSessionId) },
+    { guestSessionId },
   );
   assert.deepEqual(result.cart, emptyCart);
   assert.deepEqual(
@@ -224,4 +218,50 @@ test("preserves both the basket and product cards in a recommendation reply", as
     ["cedar-dusk"],
   );
   assert.deepEqual(result.recommendedProductIds, ["cedar-dusk"]);
+});
+
+test("chat exposes both basket proposals without mutating the basket and still reads it", async (t) => {
+  const sessionId = cartService.resolveGuestSession(undefined);
+  const arguments_ = { productId: "cedar-dusk", quantity: 1 };
+  const cart = cartService.addToCart(sessionId, {
+    ...arguments_,
+    quantity: 2,
+  }).cart;
+  const mutationNames = ["add_to_cart", "set_cart_quantity"];
+  const modelResponses = [
+    ...mutationNames.map((name) => ({
+      ...assistantReply,
+      tool_calls: [call(name, arguments_)],
+    })),
+    { ...assistantReply, tool_calls: [call("get_cart", {})] },
+    assistantReply,
+  ];
+  const chat = t.mock.method(ollama, "chat", async () => ({
+    message: modelResponses.shift(),
+  }));
+
+  const requests = [
+    { content: "Add Cedar Dusk to my basket.", label: "Add to basket" },
+    { content: "Set Cedar Dusk to 1.", label: "Update quantity" },
+  ];
+  for (const { content, label } of requests) {
+    const response = await requestBasket(
+      [{ role: "user", content }],
+      sessionId,
+    );
+    const review = (await readEvents(response)).at(-1).data.proposal.review;
+    assert.equal(review.approveLabel, label);
+    const { tools } = chat.mock.calls.at(-1).arguments[0];
+    assert.equal(
+      tools.filter((tool) => mutationNames.includes(tool.function.name)).length,
+      2,
+    );
+    assert.deepEqual(cartService.getCart(sessionId), cart);
+  }
+
+  const response = await requestBasket([basketQuestion], sessionId);
+  assert.deepEqual(await readEvents(response), [
+    { type: "activity", label: "Checking your basket…" },
+    { type: "complete", data: { content: assistantReply.content, cart } },
+  ]);
 });

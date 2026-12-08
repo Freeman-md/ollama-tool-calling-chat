@@ -2,10 +2,9 @@ import type { Message, ToolCall } from "ollama";
 import type { Product } from "@/modules/catalog/types";
 import type {
   ActivityLabel,
-  ApprovalAction,
+  ApprovalCandidate,
   ChatSuccessResponse,
   ToolRegistration,
-  ToolResult,
 } from "./types";
 import { ToolDispatchError } from "./errors";
 import * as listProducts from "./tools/list-products";
@@ -14,7 +13,6 @@ import * as getProductById from "./tools/get-product-by-id";
 import * as getCart from "./tools/cart/get-cart";
 import * as addToCart from "./tools/cart/add-to-cart";
 import * as setCartQuantity from "./tools/cart/set-cart-quantity";
-import * as prepareCheckout from "./tools/cart/prepare-checkout";
 
 export type ToolRegistry = Readonly<Record<string, ToolRegistration>>;
 
@@ -34,7 +32,6 @@ export function getToolRegistry(guestSessionId?: string): ToolRegistry {
     [getCart.name]: getCart.forGuestSession(guestSessionId),
     [addToCart.name]: addToCart.forGuestSession(guestSessionId),
     [setCartQuantity.name]: setCartQuantity.forGuestSession(guestSessionId),
-    [prepareCheckout.name]: prepareCheckout.forGuestSession(guestSessionId),
   };
 }
 
@@ -45,10 +42,6 @@ const activityLabels: Record<string, ActivityLabel> = {
   [getCart.name]: "Checking your basket…",
 };
 
-type PreparedCall = { name: string } & (
-  { execute(): ToolResult } | { review(): ApprovalAction }
-);
-
 export function dispatchToolCalls(
   toolCalls: ToolCall[],
   registry: ToolRegistry = productTools,
@@ -56,55 +49,49 @@ export function dispatchToolCalls(
 ): {
   toolNames: string[];
   toolResults: Message[];
-  approvalActions: ApprovalAction[];
+  approvalCandidates: ApprovalCandidate[];
   products?: Product[];
   eligibleProducts?: Product[];
   productView?: ChatSuccessResponse["productView"];
   cart?: ChatSuccessResponse["cart"];
 } {
-  const preparedCalls = toolCalls.map<PreparedCall>((toolCall) => {
-    const { name, arguments: arguments_ } = toolCall.function;
+  const preparedCalls = toolCalls.map((toolCall) => {
+    const name = toolCall.function.name;
+    const registration = registry[name];
     if (!Object.hasOwn(registry, name)) {
       throw new ToolDispatchError("Ollama requested an unsupported tool.", 502);
     }
-
-    const registration = registry[name];
-    if (
-      registration.approval === "skip" ||
-      (registration.effect === "read" && registration.approval !== "required")
-    ) {
-      return { name, execute: registration.prepare(arguments_) };
-    }
-    const prepared = registration.prepare(arguments_);
-    return { name, review: () => prepared.review() };
+    const arguments_ = toolCall.function.arguments;
+    return registration.approval === "required"
+      ? { candidate: registration.prepare(arguments_) }
+      : { name, execute: registration.prepare(arguments_) };
   });
 
-  const approvalActions = preparedCalls.flatMap((call) =>
-    "review" in call ? [call.review()] : [],
-  );
   let products: Product[] | undefined;
   let eligibleProducts: Product[] | undefined;
   let productView: ChatSuccessResponse["productView"];
   let cart: ChatSuccessResponse["cart"];
   const toolNames: string[] = [];
   const toolResults: Message[] = [];
-  for (const call of preparedCalls) {
-    if (!("execute" in call)) {
+  const approvalCandidates: ApprovalCandidate[] = [];
+  for (const prepared of preparedCalls) {
+    if (prepared.candidate) {
+      approvalCandidates.push(prepared.candidate);
       continue;
     }
-
-    const { name } = call;
+    const { name, execute } = prepared;
     const label = activityLabels[name];
     if (label) {
       onActivity?.(label);
     }
-    const result = call.execute();
+    const result = execute();
     if (result.products !== undefined) {
       products = result.products;
       productView = result.productView ?? "compact";
     }
-    if (result.eligibleProducts !== undefined)
+    if (result.eligibleProducts !== undefined) {
       eligibleProducts = result.eligibleProducts;
+    }
     if (result.cart !== undefined) {
       cart = result.cart;
     }
@@ -119,7 +106,7 @@ export function dispatchToolCalls(
   return {
     toolNames,
     toolResults,
-    approvalActions,
+    approvalCandidates,
     ...(products === undefined ? {} : { products, productView }),
     ...(eligibleProducts === undefined ? {} : { eligibleProducts }),
     ...(cart === undefined ? {} : { cart }),

@@ -1,69 +1,75 @@
 import { z } from "zod";
-import { BasketChangeSchema, CartSnapshotSchema } from "@/modules/cart/types";
+import { CartSnapshotSchema } from "@/modules/cart/types";
 import { ProductSchema } from "@/modules/catalog/types";
-import { CheckoutReviewSchema } from "@/modules/checkout/types";
 
-export const ChatMessageSchema = z.discriminatedUnion("role", [
-  z.object({
-    role: z.literal("user"),
-    content: z.string(),
-    approvalProposalId: z.uuid().optional(),
-  }),
-  z.object({ role: z.literal("assistant"), content: z.string() }),
-]);
+const ProposalIdSchema = z.uuid();
+
+export const ChatMessageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string(),
+  approvalProposalId: ProposalIdSchema.optional(),
+});
 
 export const ChatRequestSchema = z.object({
   messages: z.array(ChatMessageSchema).min(1),
 });
 
-export const ApprovalReplyRequestSchema = z.strictObject({
-  replyToApproval: z.uuid(),
-});
-
 export const ProductViewSchema = z.enum(["compact", "detailed"]);
 
-export const ApprovalProposalSchema = z.object({
-  id: z.uuid(),
-  expiresAt: z.number().int().positive(),
-  buttons: z.object({ approve: z.string().min(1), cancel: z.string().min(1) }),
-  preview: z.discriminatedUnion("kind", [
-    BasketChangeSchema.extend({ kind: z.literal("basket_change") }),
-    CheckoutReviewSchema.extend({ kind: z.literal("checkout") }),
-    z.object({
-      kind: z.literal("read"),
-      title: z.string(),
-      description: z.string(),
+const ApprovalDecisionSchema = z.enum(["approve", "cancel"]);
+
+export const ApprovalReviewSchema = z.strictObject({
+  title: z.string().min(1),
+  approveLabel: z.string().min(1),
+  details: z.array(
+    z.strictObject({
+      label: z.string().min(1),
+      value: z.union([
+        z.string(),
+        z.strictObject({ pence: z.number().int().nonnegative() }),
+      ]),
     }),
-  ]),
+  ),
 });
 
-export const ApprovalRequestSchema = z.strictObject({
-  proposalId: z.uuid(),
-  decision: z.enum(["approve", "cancel"]),
+const ApprovalProposalSchema = z.object({
+  id: ProposalIdSchema,
+  review: ApprovalReviewSchema,
 });
 
-export const ApprovalResultSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("basket_change"),
-    outcome: z.string(),
-    cart: CartSnapshotSchema,
+export const ApprovalRequestSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("decision"),
+    proposalId: ProposalIdSchema,
+    decision: ApprovalDecisionSchema,
   }),
-  z.object({
-    kind: z.literal("order_placed"),
-    outcome: z.string(),
-    orderReference: z.string().min(1),
-  }),
-  z.object({ kind: z.literal("checkout_cancelled"), outcome: z.string() }),
-  z.object({ kind: z.literal("read"), outcome: z.string() }),
+  z.strictObject({ type: z.literal("reply"), proposalId: ProposalIdSchema }),
 ]);
 
-export const ApprovalResponseSchema = ApprovalResultSchema.and(
+const outcomeFields = {
+  proposalId: ProposalIdSchema,
+  summary: z.string().min(1),
+};
+
+export const ApprovalOutcomeSchema = z.discriminatedUnion("status", [
   z.object({
-    proposalId: z.uuid(),
-    buttonLabel: z.string().min(1),
-    status: z.enum(["approved", "cancelled"]),
+    ...outcomeFields,
+    status: z.literal("approved"),
+    cart: CartSnapshotSchema.optional(),
   }),
-);
+  z.object({ ...outcomeFields, status: z.literal("cancelled") }),
+  z.object({
+    ...outcomeFields,
+    status: z.literal("replaced"),
+    replacement: ApprovalProposalSchema,
+  }),
+  z.object({ ...outcomeFields, status: z.literal("unavailable") }),
+  z.object({ ...outcomeFields, status: z.literal("closed") }),
+]);
+
+export const ApprovalReplySchema = z.object({
+  content: z.string().trim().min(1),
+});
 
 export const ChatSuccessResponseSchema = z.object({
   content: z.string(),
@@ -73,7 +79,7 @@ export const ChatSuccessResponseSchema = z.object({
   productView: ProductViewSchema.optional(),
   recommendedProductIds: z.array(z.string()).optional(),
   cart: CartSnapshotSchema.optional(),
-  approvals: z.array(ApprovalProposalSchema).optional(),
+  proposal: ApprovalProposalSchema.optional(),
 });
 
 export const ChatErrorResponseSchema = z.object({

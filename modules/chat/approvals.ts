@@ -1,141 +1,229 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { ApprovalReviewSchema } from "./contract";
 import { ToolDispatchError } from "./errors";
 import type {
-  ApprovalAction,
+  ApprovalCandidate,
+  ApprovalDecisionRequest,
+  ApprovalOutcome,
   ApprovalProposal,
-  ApprovalReceipt,
-  ApprovalRequest,
+  ApprovalReply,
+  ApprovalReview,
 } from "./types";
 
-const proposalLifetimeMs = 5 * 60 * 1000;
-
-export type ApprovalTurn = Readonly<{ sessionId: string }>;
-
-type StoredProposal = {
-  turn: ApprovalTurn;
-  expiresAt: number;
-  state:
-    | { status: "pending"; action: ApprovalAction }
-    | { status: "closed"; error: ToolDispatchError }
-    | ApprovalReceipt;
+type ApprovalTurn = { sessionId: string; pending?: ApprovalProposal };
+type RecordedOutcome = Exclude<ApprovalOutcome, { status: "closed" }>;
+export type DecisionReceipt = {
+  decision: ApprovalDecisionRequest["decision"];
+  outcome: RecordedOutcome;
+  title: string;
+  buttonLabel: string;
+  result?: string;
 };
+type ProposalState =
+  | {
+      status: "open";
+      turn: ApprovalTurn;
+      candidate: ApprovalCandidate;
+      review: ApprovalReview;
+    }
+  | {
+      status: "decided";
+      receipt: DecisionReceipt;
+      reply?: Promise<ApprovalReply>;
+    };
 
-const activeTurns = new Map<string, ApprovalTurn>();
-const proposals = new Map<string, StoredProposal>();
+const turns = new Map<string, ApprovalTurn>();
+const proposals = new Map<
+  string,
+  { sessionId: string; state: ProposalState }
+>();
+const replyTimeoutMs = 75_000;
+
+function getDecidedState(sessionId: string | undefined, proposalId: string) {
+  const proposal = proposals.get(proposalId);
+  if (
+    proposal &&
+    proposal.sessionId === sessionId &&
+    proposal.state.status === "decided"
+  ) {
+    return proposal.state;
+  }
+}
+
+function openProposal(
+  turn: ApprovalTurn,
+  candidate: ApprovalCandidate,
+  review: ApprovalReview,
+): ApprovalProposal {
+  const proposal = { id: randomUUID(), review };
+  proposals.set(proposal.id, {
+    sessionId: turn.sessionId,
+    state: { status: "open", turn, candidate, review },
+  });
+  turn.pending = proposal;
+  return proposal;
+}
+
+function updatedTermsSummary(before: ApprovalReview, after: ApprovalReview) {
+  const changedLabels = after.details
+    .filter((row) => !before.details.some((old) => isDeepStrictEqual(row, old)))
+    .map(({ label }) => label.toLowerCase());
+  if (changedLabels.length === 0) {
+    return "The action details changed. Review the updated terms.";
+  }
+  const changed = new Intl.ListFormat("en-GB").format(changedLabels);
+  return `The reviewed terms changed. Check the new ${changed}.`;
+}
 
 export const approvalService = {
-  beginTurn(sessionId: string): ApprovalTurn {
-    // Pending proposals belong to the exact turn object that created them.
-    const turn = { sessionId };
-    activeTurns.set(sessionId, turn);
-    return turn;
+  beginTurn(sessionId: string) {
+    const previous = turns.get(sessionId)?.pending;
+    if (previous) {
+      proposals.delete(previous.id);
+    }
+    const turn: ApprovalTurn = { sessionId };
+    turns.set(sessionId, turn);
+    return { turn, closedReview: previous?.review };
   },
 
-  propose(turn: ApprovalTurn, actions: ApprovalAction[]): ApprovalProposal[] {
-    if (activeTurns.get(turn.sessionId) !== turn) {
+  propose(
+    turn: ApprovalTurn,
+    candidate: ApprovalCandidate,
+  ): { proposal: ApprovalProposal } | { reason: string } {
+    if (turns.get(turn.sessionId) !== turn || turn.pending) {
       throw new ToolDispatchError(
-        "A newer chat message closed this proposal.",
+        "This chat turn cannot open another review.",
         409,
       );
     }
-
-    const expiresAt = Date.now() + proposalLifetimeMs;
-    return actions.map((action) => {
-      const id = randomUUID();
-      proposals.set(id, {
-        turn,
-        expiresAt,
-        state: { status: "pending", action },
-      });
-      return {
-        id,
-        expiresAt,
-        preview: action.preview,
-        buttons: action.buttons,
-      };
-    });
-  },
-
-  getReceipt(
-    sessionId: string,
-    proposalId: string,
-  ): ApprovalReceipt | undefined {
-    const proposal = proposals.get(proposalId);
-    if (
-      !proposal ||
-      proposal.turn.sessionId !== sessionId ||
-      (proposal.state.status !== "approved" &&
-        proposal.state.status !== "cancelled")
-    ) {
-      return undefined;
-    }
-    return proposal.state;
+    const action = candidate.review();
+    return "reason" in action
+      ? { reason: action.reason }
+      : {
+          proposal: openProposal(
+            turn,
+            candidate,
+            ApprovalReviewSchema.parse(action.review),
+          ),
+        };
   },
 
   decide(
-    sessionId: string,
-    { proposalId, decision }: ApprovalRequest,
-  ): ApprovalReceipt {
+    sessionId: string | undefined,
+    { proposalId, decision }: ApprovalDecisionRequest,
+  ): ApprovalOutcome {
     const proposal = proposals.get(proposalId);
-    if (!proposal || proposal.turn.sessionId !== sessionId) {
-      throw new ToolDispatchError("This change could not be found.", 404);
+    if (!proposal || proposal.sessionId !== sessionId) {
+      return {
+        proposalId,
+        status: "closed",
+        summary: "This review is closed or unavailable. Ask for a new review.",
+      };
     }
 
     const { state } = proposal;
-    const status = decision === "approve" ? "approved" : "cancelled";
-    if (state.status === "closed") {
-      throw state.error;
-    }
-    if (state.status !== "pending") {
-      if (state.status === status) {
-        return state;
+    if (state.status === "decided") {
+      if (state.receipt.decision === decision) {
+        return state.receipt.outcome;
       }
-      const message =
-        state.status === "approved"
-          ? "This change has already been approved."
-          : "This change was cancelled.";
-      throw new ToolDispatchError(message, 409);
-    }
-
-    if (activeTurns.get(sessionId) !== proposal.turn) {
-      throw new ToolDispatchError(
-        "A newer chat message closed this proposal.",
-        409,
-      );
-    }
-    if (Date.now() >= proposal.expiresAt) {
-      throw new ToolDispatchError(
-        "This change expired. Ask for it again.",
-        410,
-      );
-    }
-    try {
-      if (state.action.isCurrent?.() === false) {
-        throw new ToolDispatchError(
-          "This change is out of date. Ask for it again.",
-          409,
-        );
-      }
-
-      // Capture the receipt in the same synchronous turn so retries can replay it.
-      const result =
-        decision === "approve"
-          ? state.action.execute()
-          : state.action.cancelledReceipt();
-      const receipt: ApprovalReceipt = {
-        ...result,
+      return {
         proposalId,
-        buttonLabel: state.action.buttons[decision],
-        status,
+        status: "closed",
+        summary: "This review already has a recorded decision.",
       };
-      proposal.state = receipt;
-      return receipt;
-    } catch (error) {
-      if (error instanceof ToolDispatchError && error.status === 409) {
-        // A review that failed validation needs a new proposal, even if prices revert.
-        proposal.state = { status: "closed", error };
-      }
-      throw error;
     }
+
+    const { turn, candidate, review } = state;
+    let outcome: RecordedOutcome;
+    let result: string | undefined;
+
+    if (decision === "cancel") {
+      outcome = {
+        proposalId,
+        status: "cancelled",
+        summary: "The action was skipped.",
+      };
+    } else {
+      const action = candidate.review();
+      if ("reason" in action) {
+        outcome = { proposalId, status: "unavailable", summary: action.reason };
+      } else {
+        const terms = ApprovalReviewSchema.parse(action.review);
+        if (!isDeepStrictEqual(review, terms)) {
+          const replacement = openProposal(turn, candidate, terms);
+          outcome = {
+            proposalId,
+            status: "replaced",
+            summary: updatedTermsSummary(review, terms),
+            replacement,
+          };
+        } else {
+          // Recheck, apply, and save the receipt in one synchronous operation.
+          const execution = action.execute();
+          result = execution.content;
+          outcome = {
+            proposalId,
+            status: "approved",
+            summary: execution.summary,
+            cart: execution.cart,
+          };
+        }
+      }
+    }
+
+    if (turn.pending?.id === proposalId) {
+      turn.pending = undefined;
+    }
+    proposal.state = {
+      status: "decided",
+      receipt: {
+        decision,
+        outcome,
+        title: review.title,
+        buttonLabel: decision === "approve" ? review.approveLabel : "Cancel",
+        result,
+      },
+    };
+    return outcome;
+  },
+
+  getReceipt(sessionId: string, proposalId: string) {
+    return getDecidedState(sessionId, proposalId)?.receipt;
+  },
+
+  reply(
+    sessionId: string | undefined,
+    proposalId: string,
+    generate: (receipt: DecisionReceipt) => Promise<ApprovalReply>,
+  ): Promise<ApprovalReply> {
+    const state = getDecidedState(sessionId, proposalId);
+    if (!state) {
+      throw new ToolDispatchError(
+        "This decision result could not be found.",
+        404,
+      );
+    }
+    if (!state.reply) {
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => {
+          reject(
+            new ToolDispatchError(
+              "Timed out waiting for the assistant reply.",
+              504,
+            ),
+          );
+        }, replyTimeoutMs);
+      });
+      const generated = Promise.resolve().then(() => generate(state.receipt));
+      state.reply = Promise.race([generated, timeout])
+        .catch((error) => {
+          state.reply = undefined;
+          throw error;
+        })
+        .finally(() => clearTimeout(deadline));
+    }
+    return state.reply;
   },
 };
